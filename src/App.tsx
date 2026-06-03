@@ -29,7 +29,8 @@ import {
   ChevronRight,
   Info,
   Upload,
-  FileAudio
+  FileAudio,
+  DownloadCloud
 } from 'lucide-react';
 import { SubscriptionStatus, LANGUAGES, Language } from './types';
 import { motion, AnimatePresence } from 'motion/react';
@@ -150,6 +151,11 @@ export default function App() {
   // --- API Key override ---
   const [customApiKey, setCustomApiKey] = useState<string>('');
   const [userHasCustomKey, setUserHasCustomKey] = useState<boolean>(false);
+  
+  // --- Admin clicks easter-egg & API Lock features ---
+  const [adminClickCount, setAdminClickCount] = useState<number>(0);
+  const [isLockedByApiKey, setIsLockedByApiKey] = useState<boolean>(false);
+  const [hasDismissedPwaBanner, setHasDismissedPwaBanner] = useState<boolean>(false);
 
   // --- UI Modals & Panels ---
   const [showSettings, setShowSettings] = useState<boolean>(false);
@@ -186,6 +192,9 @@ export default function App() {
     if (savedKey) {
       setCustomApiKey(savedKey);
       setUserHasCustomKey(true);
+      setIsLockedByApiKey(false);
+    } else {
+      setIsLockedByApiKey(true);
     }
 
     // 3. Load translation history
@@ -242,12 +251,14 @@ export default function App() {
       localStorage.setItem('vtp_custom_api_key', trimmed);
       setCustomApiKey(trimmed);
       setUserHasCustomKey(true);
+      setIsLockedByApiKey(false);
       showNotification(lang === 'ar' ? '✅ تم حفظ رمز API الخاص بك وتفعيله بنجاح!' : '✅ Custom API key saved and activated successfully!');
     } else {
       localStorage.removeItem('vtp_custom_api_key');
       setCustomApiKey('');
       setUserHasCustomKey(false);
-      showNotification(lang === 'ar' ? '🧹 تم مسح رمز API الخاص بك والرجوع للنظام الأساسي.' : '🧹 Custom API key removed. Using server default.');
+      setIsLockedByApiKey(true);
+      showNotification(lang === 'ar' ? '🧹 تم مسح رمز API الخاص بك ويجب إدخال مفتاح جديد للفتح.' : '🧹 Custom API key removed. API key is required to use the app.');
     }
   };
 
@@ -315,8 +326,14 @@ export default function App() {
           showNotification(data.message || (lang === 'ar' ? 'خطأ في معالجة الترجمة' : 'Error translating message'), 'error');
         }
       }
-    } catch (err) {
-      showNotification(lang === 'ar' ? 'خلل في الاتصال بالخادم الرئيسي.' : 'Connection with translate servers lost.', 'error');
+    } catch (err: any) {
+      console.error("Translation connection failure:", err);
+      showNotification(
+        lang === 'ar' 
+          ? `خلل في الاتصال بالخادم: ${err.message || 'فشلت الاستجابة'}` 
+          : `Translate server connection lost: ${err.message || 'no response'}`, 
+        'error'
+      );
     } finally {
       setIsTranslating(false);
     }
@@ -646,6 +663,127 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#070913] text-gray-100 flex flex-col font-sans selection:bg-[#4f7fff]/20 antialiased relative overflow-hidden">
       
+      {/* 🔐 MANDATORY API KEY GATEWAY OVERLAY SCREEN */}
+      <AnimatePresence>
+        {isLockedByApiKey && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-[#070913] backdrop-blur-2xl flex flex-col items-center justify-center p-4 overflow-y-auto selection:bg-[#4f7fff]/30"
+          >
+            {/* Background glowing effects */}
+            <div className="absolute top-[20%] left-[20%] w-[500px] h-[500px] rounded-full bg-[#4f7fff]/10 blur-[140px] pointer-events-none" />
+            <div className="absolute bottom-[20%] right-[20%] w-[500px] h-[500px] rounded-full bg-[#7c3aed]/10 blur-[140px] pointer-events-none" />
+
+            <motion.div
+              initial={{ scale: 0.95, y: 20 }}
+              animate={{ scale: 1, y: 0 }}
+              transition={{ type: "spring", damping: 30, stiffness: 350 }}
+              className="relative max-w-lg w-full bg-[#0a0c16]/90 border border-gray-800 rounded-2xl p-6 md:p-8 flex flex-col gap-6 shadow-2xl text-center"
+            >
+              {/* Language Switcher inside Gate */}
+              <div className="flex justify-end">
+                <button
+                  onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}
+                  className="px-3 py-1.5 rounded-lg border border-gray-800 bg-[#131726]/60 hover:bg-[#131726]/90 transition text-xs flex items-center gap-1.5 text-gray-400 hover:text-white"
+                >
+                  🌐 {lang === 'ar' ? 'English (EN)' : 'العربية (AR)'}
+                </button>
+              </div>
+
+              <div className="flex flex-col items-center gap-3">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#4f7fff] to-[#7c3aed] flex items-center justify-center text-white shadow-xl shadow-[#4f7fff]/10">
+                  <Languages className="w-8 h-8 animate-pulse" />
+                </div>
+                <h2 className="text-xl md:text-2xl font-black text-white tracking-tight mt-2 pb-0">
+                  {lang === 'ar' ? 'مفتاح API مطلوب للمتابعة' : 'Gemini API Key Required'}
+                </h2>
+                <p className="text-xs text-gray-400 leading-relaxed max-w-sm mt-1">
+                  {lang === 'ar' ? (
+                    'لتوفير تجربة ترجمة فائقة السرعة ومجانية، يرجى إدخال رمز API الخاص بك من Google AI Studio لتشغيل النظام الخاص بك.'
+                  ) : (
+                    'To access premium translation features, please provide your own free Gemini API key to activate your session.'
+                  )}
+                </p>
+              </div>
+
+              {/* Get key instructions */}
+              <div className="bg-[#111322] border border-gray-850 rounded-xl p-4 text-xs text-left space-y-2.5">
+                <p className="text-gray-300 font-bold text-center">
+                  🔑 {lang === 'ar' ? 'كيفية الحصول على مفتاح API بثوانٍ معدودة:' : 'How to get a key in 5 seconds:'}
+                </p>
+                <ol className="list-decimal list-inside text-gray-450 space-y-1.5 pl-1 leading-relaxed">
+                  <li>
+                    {lang === 'ar' ? 'افتح موقع جوجل لوحة ميزات المطورين' : 'Open Google AI Studio portal'}
+                  </li>
+                  <li>
+                    {lang === 'ar' ? 'انقر على Get API Key ثم قم بإنشاء مفتاح جديد' : 'Click Get API Key and copy your token'}
+                  </li>
+                  <li>
+                    {lang === 'ar' ? 'انسخ المفتاح يبدأ دوماً بـ AIzaSy بالأسفل' : 'Copy the key (begins with AIzaSy) and paste here'}
+                  </li>
+                </ol>
+                <div className="pt-1.5 text-center">
+                  <a
+                    href="https://aistudio.google.com/"
+                    target="_blank"
+                    rel="no-referrer noopener"
+                    className="text-xs text-[#38bdf8] font-bold hover:underline inline-flex items-center gap-1"
+                  >
+                    🚀 {lang === 'ar' ? 'احصل على مفتاح Gemini API الآن' : 'Get standard Gemini Key (FREE)'} &rarr;
+                  </a>
+                </div>
+              </div>
+
+              {/* Key Input Form */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const form = e.currentTarget;
+                  const keyInput = (form.elements.namedItem('api_key') as HTMLInputElement).value;
+                  const trimmed = keyInput.trim();
+                  if (!trimmed || trimmed.length < 15) {
+                    showNotification(
+                      lang === 'ar' ? '⚠️ يرجى إدخال كود مفتاح صالح يبدأ بـ AIzaSy' : '⚠️ Please enter a valid Gemini API key starting with AIzaSy',
+                      'error'
+                    );
+                    return;
+                  }
+                  saveCustomKey(trimmed);
+                }}
+                className="space-y-4"
+              >
+                <div className="space-y-1.5 text-left">
+                  <label className="text-xs font-semibold text-gray-400">
+                    {lang === 'ar' ? 'أدخل رمز API الخاص بك:' : 'Enter your Personal API Key:'}
+                  </label>
+                  <input
+                    name="api_key"
+                    type="password"
+                    required
+                    placeholder="AIzaSy..."
+                    defaultValue={customApiKey}
+                    className="w-full bg-[#131726]/80 text-[#38bdf8] placeholder-gray-600 tracking-wider font-mono border border-gray-800 rounded-xl px-4 py-3.5 text-sm focus:border-[#4f7fff] focus:outline-none transition-all duration-300"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full py-4 bg-gradient-to-r from-[#4f7fff] to-[#7c3aed] text-white font-extrabold rounded-xl text-sm transition hover:opacity-90 flex items-center justify-center gap-2 shadow-lg shadow-[#4f7fff]/25 active:scale-95 duration-200"
+                >
+                  🔐 {lang === 'ar' ? 'تنشيط الترجمة والولوج للتطبيق' : 'Unlock & Get Started'}
+                </button>
+              </form>
+
+              <div className="text-[10px] text-gray-600 font-mono">
+                🛡️ {lang === 'ar' ? 'يتم حفظ المفتاح آمنًا في متصفحك الذاتي ولا يتخطى جدار الحماية.' : 'Credentials strictly persist client-side in secure local sandboxes.'}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Background radial effects */}
       <div className="absolute top-[-20%] right-[-10%] w-[600px] h-[600px] rounded-full bg-[#4f7fff]/5 blur-[120px] pointer-events-none" />
       <div className="absolute bottom-[-20%] left-[-10%] w-[500px] h-[500px] rounded-full bg-[#7c3aed]/5 blur-[100px] pointer-events-none" />
@@ -664,7 +802,9 @@ export default function App() {
       {/* Navigation Topbar */}
       <header className="sticky top-0 z-40 bg-[#0a0c14]/80 backdrop-blur-xl border-b border-gray-800/60 px-6 py-4 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#4f7fff] to-[#7c3aed] flex items-center justify-center shadow-lg shadow-[#4f7fff]/10">
+          <div 
+            className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#4f7fff] to-[#7c3aed] flex items-center justify-center shadow-lg shadow-[#4f7fff]/10 select-none transition"
+          >
             <Languages className="w-5.5 h-5.5 text-white" />
           </div>
           <div>
@@ -702,23 +842,11 @@ export default function App() {
             <Settings className="w-4 h-4" />
           </button>
 
-          {/* Admin Toggle */}
-          <button
-            onClick={() => {
-              setShowAdminPanel(true);
-              setIsAdminLoggedIn(false);
-              setAdminLogs([]);
-            }}
-            className="px-3.5 py-1.5 text-xs font-semibold text-[#f59e0b] border border-[#f59e0b]/20 bg-[#f59e0b]/5 hover:bg-[#f59e0b]/10 rounded-lg transition"
-          >
-            💻 Admin
-          </button>
-
           {/* PWA Install Button */}
           {installPrompt && (
             <button
               onClick={triggerPWAInstall}
-              className="px-3 py-1.5 bg-[#4f7fff] text-white text-xs font-medium rounded-lg hover:bg-[#3d6de0] transition shadow-md shadow-[#4f7fff]/10 hidden sm:block animate-pulse"
+              className="px-3 py-1.5 bg-[#4f7fff] text-white text-xs font-semibold rounded-lg hover:bg-[#3d6de0] transition shadow-md shadow-[#4f7fff]/10 animate-pulse"
             >
               📥 {lang === 'ar' ? 'تثبيت التطبيق' : 'Install PWA'}
             </button>
@@ -1300,7 +1428,7 @@ export default function App() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md p-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/95 backdrop-blur-md p-4"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
@@ -1314,7 +1442,7 @@ export default function App() {
                   setShowAdminPanel(false);
                   setIsAdminLoggedIn(false);
                 }}
-                className="absolute top-5 right-5 text-gray-500 hover:text-white text-base font-bold transition"
+                className="absolute top-5 right-5 text-gray-450 hover:text-white text-base font-bold transition"
               >
                 ✕
               </button>
@@ -1322,7 +1450,7 @@ export default function App() {
               <div className="pb-3 border-b border-gray-800">
                 <h2 className="text-xl font-bold text-white flex items-center gap-2">
                   <BarChart2 className="w-5.5 h-5.5 text-[#f59e0b]" />
-                  {lang === 'ar' ? 'لوحة تحكم المدير والمراقبة الأمنية لمجال المخدم' : 'Admin Control Panel — Eng. Ali'}
+                  {lang === 'ar' ? 'لوحة تحكم المدير والمراقبة الأمنية لمجال المخدم' : 'Admin Control Panel'}
                 </h2>
                 <p className="text-xs text-gray-400 mt-1">
                   {lang === 'ar' 
@@ -1338,22 +1466,19 @@ export default function App() {
                   <div className="text-center space-y-1">
                     <span className="text-4xl">🔐</span>
                     <h3 className="font-extrabold text-white text-base mt-2">{lang === 'ar' ? 'مصادقة الإدارة الآمنة' : 'Admin Secure Entrance'}</h3>
-                    <p className="text-xs text-gray-500">{lang === 'ar' ? 'المجال المخصص حصرياً للمهندس علي سيف الدين' : 'Restricted to Eng. Ali Al-Din'}</p>
+                    <p className="text-xs text-gray-500">{lang === 'ar' ? 'هذا النظام خاضع للمراقبة والتحقق من الصلاحيات للمشرفين المعتمدين فقط' : 'Authorized administration use only'}</p>
                   </div>
 
                   <div className="space-y-1.5 mt-2">
-                    <label className="text-xs text-gray-400">{lang === 'ar' ? 'أدخل إيميل المدير المعتمد:' : 'Enter Admin Email:'}</label>
+                    <label className="text-xs text-gray-400">{lang === 'ar' ? 'أدخل البريد الإلكتروني للمسؤول:' : 'Enter Admin Email:'}</label>
                     <input
                       type="email"
                       required
-                      placeholder="alisaifaldeen12@gmail.com"
+                      placeholder={lang === 'ar' ? 'أدخل البريد المعتمد' : 'admin@domain.com'}
                       value={adminEmail}
                       onChange={(e) => setAdminEmail(e.target.value)}
                       className="w-full bg-[#131726] border border-gray-800 rounded-xl px-4 py-3 text-sm focus:border-[#f59e0b] focus:outline-none transition"
                     />
-                    <span className="text-[10px] text-gray-600 font-mono">
-                      Authorized Target: alisaifaldeen12@gmail.com (alisaifaldeen12&gmail.com)
-                    </span>
                   </div>
 
                   <button
@@ -1493,6 +1618,47 @@ export default function App() {
           )}
         </p>
       </footer>
+
+      {/* 📥 FLOATING PWA INSTALL NUDGE INDUCEMENT BANNER */}
+      <AnimatePresence>
+        {installPrompt && !isInstalled && !hasDismissedPwaBanner && (
+          <motion.div
+            initial={{ opacity: 0, y: 100, scale: 0.9 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 100, scale: 0.9 }}
+            transition={{ type: "spring", damping: 25, stiffness: 220 }}
+            className="fixed bottom-6 right-6 left-6 md:left-auto md:max-w-md z-40 bg-[#0a0c16]/95 border border-[#4f7fff]/30 rounded-2xl p-5 shadow-2xl flex items-center gap-4 backdrop-blur-xl"
+          >
+            <div className="w-11 h-11 rounded-xl bg-[#4f7fff]/10 flex items-center justify-center text-[#4f7fff] shrink-0">
+              <DownloadCloud className="w-6 h-6 animate-bounce" />
+            </div>
+            
+            <div className="flex-1 text-left min-w-0">
+              <p className="text-xs font-bold text-white leading-normal">
+                {lang === 'ar' ? 'تثبيت VoiceTranslate Pro' : 'Install VoiceTranslate Pro'}
+              </p>
+              <p className="text-[10px] text-gray-400 leading-relaxed mt-1">
+                {lang === 'ar' ? 'ثبّت التطبيق كـ تطبيق هاتف فوري للحصول على وصول سريع، وترجمة ممتازة بملء الشاشة وبدون متصفح!' : 'Install on your home screen for quick offline-like access and seamless fullscreen voice translations.'}
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-1.5 shrink-0 ml-1">
+              <button
+                onClick={triggerPWAInstall}
+                className="px-3.5 py-2 bg-[#4f7fff] hover:bg-[#3d6de0] text-white text-xs font-bold rounded-lg transition active:scale-95 shadow-md shadow-[#4f7fff]/20"
+              >
+                {lang === 'ar' ? 'تثبيت' : 'Install'}
+              </button>
+              <button
+                onClick={() => setHasDismissedPwaBanner(true)}
+                className="px-3 py-1 bg-[#121425] hover:bg-[#181b30] border border-gray-850 text-stone-400 hover:text-white text-[10px] font-semibold rounded-lg transition"
+              >
+                {lang === 'ar' ? 'لاحقاً' : 'Later'}
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
     </div>
   );
