@@ -1,0 +1,90 @@
+{
+  "entities": {
+    "VisitorLog": {
+      "title": "Visitor Log",
+      "description": "Logs detailing anonymous user activities (visits, translations, sessions) for admin audits without storing personal emails.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "description": "Random private identifier assigned to the browser session."
+        },
+        "eventType": {
+          "type": "string",
+          "description": "The category of activity: visit, translation, input, logout, payment_simulate, auth_admin."
+        },
+        "languagePair": {
+          "type": "string",
+          "description": "The languages involved, e.g., English -> Arabic."
+        },
+        "characterCount": {
+          "type": "integer",
+          "description": "Number of characters processed in translation."
+        },
+        "userAgent": {
+          "type": "string",
+          "description": "Browser details of the visitor."
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Precise server-synced time of action."
+        }
+      },
+      "required": ["visitorId", "eventType", "timestamp"]
+    },
+    "UserSubscription": {
+      "title": "User Subscription State",
+      "description": "Tracks the free trial (50 days) and premium subscription status of each visitor.",
+      "type": "object",
+      "properties": {
+        "visitorId": {
+          "type": "string",
+          "description": "Primary identifier matching the browser session."
+        },
+        "firstVisitedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "The registration/start date of the 50-day trial."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["trialing", "paid", "expired"],
+          "description": "Subscription state."
+        },
+        "paidUntil": {
+          "type": "string",
+          "format": "date-time",
+          "description": "End date of paid coverage if applicable."
+        }
+      },
+      "required": ["visitorId", "firstVisitedAt", "paymentStatus"]
+    },
+    "SystemCounter": {
+      "title": "System Counter",
+      "description": "Atomic system counters used for total registered users tracking.",
+      "type": "object",
+      "properties": {
+        "userCount": {
+          "type": "integer",
+          "description": "Total count of registered active users."
+        }
+      },
+      "required": ["userCount"]
+    }
+  },
+  "firestore": {
+    "/visitor_logs/{logId}": {
+      "schema": "VisitorLog",
+      "description": "Historical audit logs of all active and past sessions."
+    },
+    "/user_subscriptions/{visitorId}": {
+      "schema": "UserSubscription",
+      "description": "Subscriber level access configuration to gate premium translations."
+    },
+    "/counters/{counterId}": {
+      "schema": "SystemCounter",
+      "description": "Global atomic counters for system analytics."
+    }
+  }
+}

@@ -1,0 +1,88 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Default-deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+    
+    // Identity & Validation Helpers
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    
+    function incoming() {
+      return request.resource.data;
+    }
+    
+    function existing() {
+      return resource.data;
+    }
+    
+    // Strictly checks if the user is the authenticated administrator with verification
+    function isAdmin() {
+      return request.auth != null && 
+             request.auth.token.email == 'alisaifaldeen12@gmail.com' && 
+             request.auth.token.email_verified == true;
+    }
+
+    function isValidVisitorLog(data) {
+      return data.visitorId is string && data.visitorId.size() <= 128 &&
+             data.eventType is string && data.eventType.size() <= 50 &&
+             data.timestamp is string && data.timestamp.size() <= 50;
+    }
+
+    function isValidUserSubscription(data) {
+      return data.visitorId is string && data.visitorId.size() <= 128 &&
+             data.paymentStatus in ['trialing', 'paid', 'expired'] &&
+             data.firstVisitedAt is string && data.firstVisitedAt.size() <= 100 &&
+             (data.get('paidUntil', '') is string && data.get('paidUntil', '').size() <= 100);
+    }
+
+    function isValidSystemCounter(data) {
+      return data.userCount is int;
+    }
+    
+    // ---- VISITOR LOGS RULES ----
+    match /visitor_logs/{logId} {
+      // Allow any visitor to append their own audit trail
+      allow create: if isValidId(logId) && isValidVisitorLog(incoming());
+      
+      // Only the admin can read, modify, or list log histories
+      allow read, list, update, delete: if isAdmin();
+    }
+    
+    // ---- USER SUBSCRIPTIONS RULES ----
+    match /user_subscriptions/{visitorId} {
+      // Anyone can check their status
+      allow get: if isValidId(visitorId);
+      
+      // Safe creation of new subscriptions (initial trial setup)
+      allow create: if isValidId(visitorId) && 
+                    incoming().visitorId == visitorId &&
+                    isValidUserSubscription(incoming());
+                    
+      // Updates allowed either by admin or the self-updating visitor to extend trial or record simulation
+      allow update: if isValidId(visitorId) && (
+                      isAdmin() || (
+                        incoming().visitorId == visitorId &&
+                        existing().visitorId == visitorId &&
+                        isValidUserSubscription(incoming()) &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paidUntil'])
+                      )
+                    );
+      
+      allow delete, list: if isAdmin();
+    }
+
+    // ---- COUNTERS RULES ----
+    match /counters/{counterId} {
+      allow read: if isValidId(counterId);
+      
+      allow create, update: if isValidId(counterId) && 
+                            counterId == 'totals' &&
+                            isValidSystemCounter(incoming());
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "VoiceTranslate Pro",
+  "description": "منصة احترافية لترجمة الصوت والنصوص فورياً وبدقة عالية باستخدام الذكاء الاصطناعي مع دعم تثبيت PWA ولوحة إدارة شاملة.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
