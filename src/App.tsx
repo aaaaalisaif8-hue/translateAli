@@ -701,9 +701,9 @@ export default function App() {
                 </h2>
                 <p className="text-xs text-gray-400 leading-relaxed max-w-sm mt-1">
                   {lang === 'ar' ? (
-                    'لتوفير تجربة ترجمة فائقة السرعة ومجانية، يرجى إدخال رمز API الخاص بك من Google AI Studio لتشغيل النظام الخاص بك.'
+                    'لتوفير تجربة ترجمة فائقة السرعة ومجانية، يرجى إدخال رمز API الخاص بك من google لتشغيل النظام الخاص بك.'
                   ) : (
-                    'To access premium translation features, please provide your own free Gemini API key to activate your session.'
+                    'To access premium translation features, please provide your own free Gemini API key from google to activate your session.'
                   )}
                 </p>
               </div>
@@ -715,7 +715,7 @@ export default function App() {
                 </p>
                 <ol className="list-decimal list-inside text-gray-450 space-y-1.5 pl-1 leading-relaxed">
                   <li>
-                    {lang === 'ar' ? 'افتح موقع جوجل لوحة ميزات المطورين' : 'Open Google AI Studio portal'}
+                    {lang === 'ar' ? 'افتح موقع جوجل لوحة ميزات المطورين' : 'Open google portal'}
                   </li>
                   <li>
                     {lang === 'ar' ? 'انقر على Get API Key ثم قم بإنشاء مفتاح جديد' : 'Click Get API Key and copy your token'}
@@ -725,15 +725,20 @@ export default function App() {
                   </li>
                 </ol>
                 <div className="pt-1.5 text-center">
-                  <a
-                    href="https://aistudio.google.com/"
-                    target="_blank"
-                    rel="no-referrer noopener"
-                    className="text-xs text-[#38bdf8] font-bold hover:underline inline-flex items-center gap-1"
+                  <span
+                    className="text-xs text-gray-400 font-bold inline-flex items-center gap-1 select-none"
                   >
-                    🚀 {lang === 'ar' ? 'احصل على مفتاح Gemini API الآن' : 'Get standard Gemini Key (FREE)'} &rarr;
-                  </a>
+                    🚀 {lang === 'ar' ? 'احصل على مفتاح Gemini API الآن' : 'Get standard Gemini Key (FREE)'}
+                  </span>
                 </div>
+              </div>
+
+              {/* Support/Page contact nudge requested by user */}
+              <div className="text-[11px] text-[#38bdf8] bg-[#38bdf8]/10 border border-[#38bdf8]/20 rounded-xl py-2.5 px-4 font-bold flex items-center justify-center gap-2">
+                <span className="animate-pulse">💬</span>
+                <span>
+                  {lang === 'ar' ? 'للدعم الفني وتوليد الأكواد الخاصة بك: راسل الصفحة' : 'For tech assistance and custom codes: Message/contact our page'}
+                </span>
               </div>
 
               {/* Key Input Form */}
