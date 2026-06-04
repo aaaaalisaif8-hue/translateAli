@@ -117,6 +117,113 @@ const playSoundEffect = (type: 'success' | 'record_start' | 'record_stop') => {
   }
 };
 
+// --- Client-side fallback runners for zero-server cloud deployment compatibility ---
+const callGeminiDirect = async (text: string, sourceLang: string, targetLang: string, apiKey: string, model: string): Promise<string> => {
+  const modelName = model || "gemini-3.5-flash";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+  
+  const sourceLabel = sourceLang === "auto" ? "the automatically detected language" : sourceLang;
+  const prompt = `You are a professional, high-speed, real-time translator.
+Translate the following query from ${sourceLabel} to ${targetLang}.
+
+Strict execution constraints:
+1. Return ONLY the translation itself with no introductions, commentaries, meta-notes, or quotes.
+2. Maintain natural phrasing, correct grammar, and structural integrity.
+3. Keep emojis, technical terms, and punctuation exactly as they are.
+4. If the words are already perfectly in the target language, return them untouched.
+
+Input Text:
+"""
+${text}
+"""`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.1 }
+    })
+  });
+
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData.error?.message || `Direct Gemini API call failed with status ${response.status}`);
+  }
+
+  const data = await response.json();
+  const textResult = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!textResult) {
+    throw new Error("Empty response from client-side Gemini");
+  }
+  return textResult.trim();
+};
+
+const callGeminiAudioDirect = async (base64Data: string, mimeType: string, targetLang: string, apiKey: string, model: string): Promise<{ transcription: string, translation: string }> => {
+  const modelName = model || "gemini-3.5-flash";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+  
+  const targetLabel = targetLang || "English";
+  const systemInstruction = `You are a professional audio transcriber and translator.
+Task:
+1. Transcribe the spoken audio with extreme accuracy in its original spoken language. Do not summarize or paraphrase.
+2. Translate the transcription to the target language: "${targetLabel}".
+
+You must return the response as a JSON object matching the defined schema:
+- transcription: The transcription in the original language.
+- translation: The translation in the target language.`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            {
+              inlineData: {
+                mimeType: mimeType || "audio/mp3",
+                data: base64Data
+              }
+            },
+            {
+              text: `Please transcribe this audio and translate it to ${targetLabel}.`
+            }
+          ]
+        }
+      ],
+      generationConfig: {
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        temperature: 0.1,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: "OBJECT",
+          properties: {
+            transcription: { type: "STRING" },
+            translation: { type: "STRING" }
+          },
+          required: ["transcription", "translation"]
+        }
+      }
+    })
+  });
+
+  if (!response.ok) {
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData.error?.message || `Direct Gemini Audio API call failed with status ${response.status}`);
+  }
+
+  const data = await response.json();
+  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+  let result = { transcription: "", translation: "" };
+  try {
+    result = JSON.parse(rawText);
+  } catch {
+    result = { transcription: rawText, translation: rawText };
+  }
+  return result;
+};
+
 export default function App() {
   // --- Translations & Language State ---
   const [lang, setLang] = useState<'ar' | 'en'>('ar'); // App UI language toggle
@@ -138,6 +245,11 @@ export default function App() {
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [isSpeaking, setIsSpeaking] = useState<boolean>(false);
   const recognitionRef = useRef<any>(null);
+  const utteranceRef = useRef<any>(null);
+  const isStartingSpeechRef = useRef<boolean>(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<any[]>([]);
+  const initialSpeechTextRef = useRef<string>('');
 
   // --- Identity & Trial System ---
   const [visitorId, setVisitorId] = useState<string>('');
@@ -286,9 +398,11 @@ export default function App() {
       return;
     }
 
-    // Gating check: Block translations disabled — application is entirely free and active!
-
     setIsTranslating(true);
+    let success = false;
+    let translatedResult = '';
+
+    // Step 1: Try server-side first
     try {
       const res = await fetch('/api/translate', {
         method: 'POST',
@@ -303,40 +417,73 @@ export default function App() {
         })
       });
 
-      const data = await res.json();
       if (res.ok) {
-        setOutputText(data.translatedText);
-        playSoundEffect('success');
-        // Append to history log
-        const newHistoryLog = {
-          original: inputText,
-          translated: data.translatedText,
-          from: sourceLang === 'auto' ? (lang === 'ar' ? 'كشف تلقائي' : 'Auto-detect') : sourceLang,
-          to: targetLang,
-          time: new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' })
-        };
-        const updatedHistory = [newHistoryLog, ...history.slice(0, 19)];
-        setHistory(updatedHistory);
-        localStorage.setItem('vtp_history', JSON.stringify(updatedHistory));
+        const data = await res.json();
+        translatedResult = data.translatedText;
+        success = true;
       } else {
+        const data = await res.json().catch(() => ({}));
         if (data.error === 'no_api_key') {
           setShowSettings(true);
           showNotification(lang === 'ar' ? 'الرجاء إدخال رمز API كي تتم الترجمة.' : 'Please add your API key in settings.', 'error');
-        } else {
-          showNotification(data.message || (lang === 'ar' ? 'خطأ في معالجة الترجمة' : 'Error translating message'), 'error');
+          setIsTranslating(false);
+          return;
         }
+        throw new Error(data.message || data.error || "Server processing failed");
       }
-    } catch (err: any) {
-      console.error("Translation connection failure:", err);
-      showNotification(
-        lang === 'ar' 
-          ? `خلل في الاتصال بالخادم: ${err.message || 'فشلت الاستجابة'}` 
-          : `Translate server connection lost: ${err.message || 'no response'}`, 
-        'error'
-      );
-    } finally {
-      setIsTranslating(false);
+    } catch (serverErr: any) {
+      console.warn("Server translation failed or disconnected, trying direct client-side fallback...", serverErr);
+      
+      // Step 2: Try direct client-side call if customer key is present
+      if (userHasCustomKey && customApiKey.trim().length > 10) {
+        try {
+          const directResult = await callGeminiDirect(
+            inputText,
+            sourceLang,
+            targetLang,
+            customApiKey,
+            activeModel
+          );
+          translatedResult = directResult;
+          success = true;
+        } catch (directErr: any) {
+          console.error("Direct fallback translation failed:", directErr);
+          showNotification(
+            lang === 'ar'
+              ? `فشل الاتصال: ${directErr.message || 'يرجى مراجعة مفتاح الـ API'}`
+              : `Translation failed with direct backup: ${directErr.message || 'check API key'}`,
+            'error'
+          );
+        }
+      } else {
+        // No custom key & server failed
+        showNotification(
+          lang === 'ar' 
+            ? `خلل في الاتصال بالخادم: ${serverErr.message || 'فشلت الاستجابة'}. يمكنك إدخال كود API خاص بك بالكامل لتخطي ذلك.` 
+            : `Translate server connection lost: ${serverErr.message || 'no response'}. You can paste your own API key to bypass.`, 
+          'error'
+        );
+      }
     }
+
+    if (success && translatedResult) {
+      setOutputText(translatedResult);
+      playSoundEffect('success');
+      
+      // Append to history log
+      const newHistoryLog = {
+        original: inputText,
+        translated: translatedResult,
+        from: sourceLang === 'auto' ? (lang === 'ar' ? 'كشف تلقائي' : 'Auto-detect') : sourceLang,
+        to: targetLang,
+        time: new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' })
+      };
+      const updatedHistory = [newHistoryLog, ...history.slice(0, 19)];
+      setHistory(updatedHistory);
+      localStorage.setItem('vtp_history', JSON.stringify(updatedHistory));
+    }
+    
+    setIsTranslating(false);
   };
 
   // --- Audio Upload Handlers ---
@@ -404,9 +551,10 @@ export default function App() {
     setIsProcessingAudio(true);
     setAudioProgressStep(lang === 'ar' ? 'جاري تحويل الملف الصوتي للرفع...' : 'Preparing audio data transfer...');
 
+    let base64Data = '';
     try {
       // Convert file to base64
-      const base64Data = await new Promise<string>((resolve, reject) => {
+      base64Data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.readAsDataURL(audioFile);
         reader.onload = () => {
@@ -415,15 +563,27 @@ export default function App() {
         };
         reader.onerror = (err) => reject(err);
       });
+    } catch (baseErr) {
+      showNotification(lang === 'ar' ? 'خطأ في معالجة ملف الصوت محليا.' : 'Failed local audio processing.', 'error');
+      setIsProcessingAudio(false);
+      return;
+    }
 
-      setAudioProgressStep(lang === 'ar' ? 'جاري التحليل واستخلاص الحوار بواسطة Gemini...' : 'Analyzing audio with Gemini AI...');
+    setAudioProgressStep(lang === 'ar' ? 'جاري التحليل واستخلاص الحوار بواسطة Gemini...' : 'Analyzing audio with Gemini AI...');
 
+    const mime = audioFile.type || `audio/${audioFile.name.split('.').pop() || 'mp3'}`;
+    let success = false;
+    let transcriptionResult = '';
+    let translationResult = '';
+
+    // Step 1: Try server-side first
+    try {
       const res = await fetch('/api/transcribe-audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           audioData: base64Data,
-          mimeType: audioFile.type || `audio/${audioFile.name.split('.').pop() || 'mp3'}`,
+          mimeType: mime,
           sourceLang,
           targetLang,
           customApiKey: userHasCustomKey ? customApiKey : '',
@@ -432,51 +592,82 @@ export default function App() {
         })
       });
 
-      const data = await res.json();
-
       if (res.ok) {
-        setInputText(data.transcription || '');
-        setOutputText(data.translation || '');
-        playSoundEffect('success');
-        showNotification(
-          lang === 'ar' ? '🎉 تمت معالجة ونسخ وترجمة المقطع بنجاح!' : '🎉 Audio processed and translated successfully!'
-        );
-        
-        // Append to history log
-        const audioLogText = `[Audio File] ${audioFile.name}`;
-        const newHistoryLog = {
-          original: audioLogText,
-          translated: data.translation || '',
-          from: lang === 'ar' ? 'ملف صوتي' : 'Audio File',
-          to: targetLang,
-          time: new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' })
-        };
-        const updatedHistory = [newHistoryLog, ...history.slice(0, 19)];
-        setHistory(updatedHistory);
-        localStorage.setItem('vtp_history', JSON.stringify(updatedHistory));
-        
-        // Switch tab back to text so they can see/edit the transcribed text
-        setInputTab('text');
-        setAudioFile(null);
+        const data = await res.json();
+        transcriptionResult = data.transcription || '';
+        translationResult = data.translation || '';
+        success = true;
       } else {
+        const data = await res.json().catch(() => ({}));
         if (data.error === 'no_api_key') {
           setShowSettings(true);
           showNotification(lang === 'ar' ? 'الرجاء إدخال رمز API كي يتم نسخ المقطع.' : 'Please add your API key in settings to transcribe.', 'error');
-        } else {
-          showNotification(data.message || (lang === 'ar' ? 'فشل معالجة المقطع الصوتي' : 'Audio transcription failed'), 'error');
+          setIsProcessingAudio(false);
+          return;
         }
+        throw new Error(data.message || data.error || "Server audio processing failed");
       }
-
-    } catch (err: any) {
-      console.error(err);
-      showNotification(
-        lang === 'ar' ? 'خلل في الاتصال بالخادم الرئيسي.' : 'Connection with audio processing servers lost.', 
-        'error'
-      );
-    } finally {
-      setIsProcessingAudio(false);
-      setAudioProgressStep('');
+    } catch (serverErr: any) {
+      console.warn("Server audio process failed, trying direct client-side fallback...", serverErr);
+      
+      // Step 2: Try direct client-side fallback
+      if (userHasCustomKey && customApiKey.trim().length > 10) {
+        try {
+          const directData = await callGeminiAudioDirect(
+            base64Data,
+            mime,
+            targetLang,
+            customApiKey,
+            activeModel
+          );
+          transcriptionResult = directData.transcription || '';
+          translationResult = directData.translation || '';
+          success = true;
+        } catch (directErr: any) {
+          console.error("Direct fallback audio transcribe failed:", directErr);
+          showNotification(
+            lang === 'ar'
+              ? `فشل معالجة الصوت: ${directErr.message || 'يرجى مراجعة مفتاح الـ API'}`
+              : `Audio backup parsing failed: ${directErr.message || 'check API key'}`,
+            'error'
+          );
+        }
+      } else {
+        showNotification(
+          lang === 'ar' ? 'خلل في الاتصال بالخادم الرئيسي لمعالجة الصوت.' : 'Connection with audio processing servers lost.', 
+          'error'
+        );
+      }
     }
+
+    if (success) {
+      setInputText(transcriptionResult);
+      setOutputText(translationResult);
+      playSoundEffect('success');
+      showNotification(
+        lang === 'ar' ? '🎉 تمت معالجة ونسخ وترجمة المقطع بنجاح!' : '🎉 Audio processed and translated successfully!'
+      );
+      
+      // Append to history log
+      const audioLogText = `[Audio File] ${audioFile.name}`;
+      const newHistoryLog = {
+        original: audioLogText,
+        translated: translationResult,
+        from: lang === 'ar' ? 'ملف صوتي' : 'Audio File',
+        to: targetLang,
+        time: new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' })
+      };
+      const updatedHistory = [newHistoryLog, ...history.slice(0, 19)];
+      setHistory(updatedHistory);
+      localStorage.setItem('vtp_history', JSON.stringify(updatedHistory));
+      
+      // Switch tab back to text
+      setInputTab('text');
+      setAudioFile(null);
+    }
+
+    setIsProcessingAudio(false);
+    setAudioProgressStep('');
   };
 
   const swapLanguages = () => {
@@ -496,24 +687,169 @@ export default function App() {
     }
   };
 
-  // ==================== VOICE RECOGNITION (INPUT) ====================
+  // ==================== VOICE RECOGNITION (INPUT WITH SECURE FALLBACK) ====================
+  const startMediaRecording = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let mediaRecorder: MediaRecorder;
+      const options = { mimeType: 'audio/webm' };
+      try {
+        mediaRecorder = new MediaRecorder(stream, options);
+      } catch (err) {
+        // Fallback to default browser mime if webm is not supported (e.g. Safari)
+        mediaRecorder = new MediaRecorder(stream);
+      }
+
+      mediaRecorderRef.current = mediaRecorder;
+      audioChunksRef.current = [];
+
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      mediaRecorder.onstop = async () => {
+        // Stop all tracks of microphone stream
+        stream.getTracks().forEach((track) => track.stop());
+
+        const audioBlob = new Blob(audioChunksRef.current, { type: mediaRecorder.mimeType || 'audio/webm' });
+        if (audioBlob.size < 1000) {
+          console.warn("Audio blob too small, ignoring.");
+          return;
+        }
+
+        setIsTranslating(true);
+        showNotification(
+          lang === 'ar' ? '⚡ جاري كتابة وترجمة صوتك بدقة فائقة بواسطة Gemini...' : '⚡ Transcription and translation with Gemini AI core...',
+          'info'
+        );
+
+        try {
+          const reader = new FileReader();
+          reader.readAsDataURL(audioBlob);
+          reader.onloadend = async () => {
+            const base64Data = (reader.result as string).split(',')[1];
+            const mime = audioBlob.type || 'audio/webm';
+
+            const res = await fetch('/api/transcribe-audio', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                audioData: base64Data,
+                mimeType: mime,
+                sourceLang,
+                targetLang,
+                customApiKey: userHasCustomKey ? customApiKey : '',
+                visitorId
+              })
+            });
+
+            if (!res.ok) {
+              const errData = await res.json();
+              throw new Error(errData.message || "Failed transcription API");
+            }
+
+            const data = await res.json();
+            if (data.transcription) {
+              setInputText(prev => {
+                const trimmedPrev = prev.trim();
+                return trimmedPrev ? `${trimmedPrev} ${data.transcription}` : data.transcription;
+              });
+              if (data.translation) {
+                setOutputText(prev => {
+                  const trimmedPrev = prev.trim();
+                  return trimmedPrev ? `${trimmedPrev} ${data.translation}` : data.translation;
+                });
+              }
+              showNotification(
+                lang === 'ar' ? '✅ تم نسخ وترجمة صوتك بنجاح!' : '✅ Voice translated successfully!',
+                'success'
+              );
+            } else {
+              throw new Error("Empty transcription");
+            }
+          };
+        } catch (apiErr: any) {
+          console.error("Transcribing voice failed:", apiErr);
+          showNotification(
+            lang === 'ar' ? '❌ فشل معالجة التسجيل بالذكاء الاصطناعي.' : '❌ Backup voice transcription failed.',
+            'error'
+          );
+        } finally {
+          setIsTranslating(false);
+          setIsRecording(false);
+        }
+      };
+
+      mediaRecorder.start();
+      setIsRecording(true);
+      playSoundEffect('record_start');
+      showNotification(
+        lang === 'ar' ? '🎙️ جاري التسجيل الصوتي... اضغط مجدداً لإرساله وترجمته فوراً' : '🎙️ Recording audio... Press again to transcribe & translate!',
+        'success'
+      );
+
+    } catch (err: any) {
+      console.error("Error starting MediaRecorder fallback:", err);
+      showNotification(
+        lang === 'ar' ? '❌ تعذر تشغيل الميكروفون. تأكد من إعطاء الصلاحيات للخدمة.' : '❌ Microphone access denied or unavailable.',
+        'error'
+      );
+      setIsRecording(false);
+    }
+  };
+
   const startSpeechRecognition = () => {
     if (isRecording) {
       stopSpeechRecognition();
       return;
     }
 
-    const SpeechRecognitionClass = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognitionClass) {
-      showNotification(lang === 'ar' ? 'الميكروفون غير معتمد في هذا المتصفح. استخدم جوجل كروم.' : 'Speech Recognition is not supported by this browser. Try Google Chrome.', 'error');
+    initialSpeechTextRef.current = inputText;
+
+    // Since standard Web Speech is blocked/silent in cross-origin iframes on most iOS/macOS,
+    // let's default directly to MediaRecorder fallback on Safari/iOS devices to guarantee 100% operational success
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+    
+    if (isIOS || isSafari) {
+      console.log("iOS or Safari browser detected. Directing to highly robust MediaRecorder voice backend...");
+      startMediaRecording();
       return;
     }
 
+    if (isStartingSpeechRef.current) {
+      console.log("Speech recognition is already starting...");
+      return;
+    }
+
+    const SpeechRecognitionClass = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognitionClass) {
+      console.log("SpeechRecognition not supported. Using MediaRecorder fallback...");
+      startMediaRecording();
+      return;
+    }
+
+    isStartingSpeechRef.current = true;
+
+    // Clean up any existing active instances
+    try {
+      if (recognitionRef.current) {
+        recognitionRef.current.onstart = null;
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.abort();
+      }
+    } catch (e) {
+      console.warn("Cleanup old speech instance issue:", e);
+    }
+
     const rec = new SpeechRecognitionClass();
-    rec.continuous = true;
+    rec.continuous = false;
     rec.interimResults = true;
 
-    // Resolve matching standard ISO locale strings for high speed & precision
     const getSpeechLocale = (langLabel: string) => {
       const map: { [key: string]: string } = {
         'Arabic': 'ar-SA', 'English': 'en-US', 'French': 'fr-FR', 'Spanish': 'es-ES',
@@ -525,8 +861,10 @@ export default function App() {
 
     rec.lang = getSpeechLocale(sourceLang === 'auto' ? 'English' : sourceLang);
     recognitionRef.current = rec;
+    (window as any).globalSpeechRecInstance = rec;
 
     rec.onstart = () => {
+      isStartingSpeechRef.current = false;
       setIsRecording(true);
       playSoundEffect('record_start');
       showNotification(lang === 'ar' ? '🎙️ تحدث الآن... الميكروفون يستمع' : '🎙️ Microphone active... Speak now!');
@@ -534,32 +872,91 @@ export default function App() {
 
     rec.onresult = (event: any) => {
       let finalTranscript = '';
+      let interimTranscript = '';
       for (let i = event.resultIndex; i < event.results.length; ++i) {
         if (event.results[i].isFinal) {
           finalTranscript += event.results[i][0].transcript;
+        } else {
+          interimTranscript += event.results[i][0].transcript;
         }
       }
-      if (finalTranscript) {
-        setInputText(finalTranscript);
+      const activeTranscript = finalTranscript || interimTranscript;
+      if (activeTranscript) {
+        const base = initialSpeechTextRef.current?.trim() || '';
+        setInputText(base ? `${base} ${activeTranscript}` : activeTranscript);
       }
     };
 
     rec.onerror = (err: any) => {
-      console.error(err);
+      console.error("Speech Recognition Error:", err);
+      isStartingSpeechRef.current = false;
+
+      // Handle expected 'aborted' or other permission limits by falling back automatically to MediaRecorder!
+      if (err.error === 'aborted' || err.error === 'not-allowed' || err.error === 'service-not-allowed') {
+        console.log("Switching to MediaRecorder backup...");
+        stopSpeechRecognition();
+        startMediaRecording();
+        return;
+      }
+
+      let errorMsg = lang === 'ar' ? 'فشل تشغيل الميكروفون.' : 'Microphone failed.';
+      if (err.error === 'not-allowed') {
+        errorMsg = lang === 'ar' 
+          ? '❌ لم يتم منح إذن الميكروفون أو تم حظره بواسطة المتصفح.' 
+          : '❌ Microphone permission denied or blocked by the browser.';
+      } else if (err.error === 'network') {
+        errorMsg = lang === 'ar' 
+          ? '❌ حدث خطأ في الشبكة أثناء التعرف على الصوت.' 
+          : '❌ Network error during speech recognition.';
+      } else if (err.error === 'no-speech') {
+        errorMsg = lang === 'ar' 
+          ? '⚠️ لم يتم كشف صوت بوضوح. يرجى المحاولة مجدداً.' 
+          : '⚠️ No speech detected. Please try again.';
+      } else {
+        errorMsg += ` (${err.error || 'خطأ غير معروف'})`;
+      }
+      showNotification(errorMsg, 'error');
       stopSpeechRecognition();
     };
 
     rec.onend = () => {
+      isStartingSpeechRef.current = false;
       setIsRecording(false);
     };
 
-    rec.start();
+    try {
+      rec.start();
+    } catch (startErr: any) {
+      console.warn("Starting Web Speech API general error. Falling back to MediaRecorder...", startErr);
+      isStartingSpeechRef.current = false;
+      stopSpeechRecognition();
+      startMediaRecording();
+    }
   };
 
   const stopSpeechRecognition = () => {
+    isStartingSpeechRef.current = false;
+    
     if (recognitionRef.current) {
-      recognitionRef.current.stop();
+      try {
+        recognitionRef.current.onstart = null;
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch (e) {
+        console.warn("Stop speech error:", e);
+      }
     }
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch (e) {
+        console.warn("Stop MediaRecorder error:", e);
+      }
+    }
+
     if (isRecording) {
       playSoundEffect('record_stop');
     }
@@ -575,24 +972,30 @@ export default function App() {
       return;
     }
 
-    const utterance = new SpeechSynthesisUtterance(outputText);
-    
-    const getSpeakLocale = (langLabel: string) => {
-      const map: { [key: string]: string } = {
-        'Arabic': 'ar-SA', 'English': 'en-US', 'French': 'fr-FR', 'Spanish': 'es-ES',
-        'German': 'de-DE', 'Italian': 'it-IT', 'Russian': 'ru-RU', 'Turkish': 'tr-TR',
-        'Chinese (Simplified)': 'zh-CN', 'Japanese': 'ja-JP', 'Korean': 'ko-KR'
+    try {
+      window.speechSynthesis.cancel(); // safety flush
+      const utterance = new SpeechSynthesisUtterance(outputText);
+      
+      const getSpeakLocale = (langLabel: string) => {
+        const map: { [key: string]: string } = {
+          'Arabic': 'ar-SA', 'English': 'en-US', 'French': 'fr-FR', 'Spanish': 'es-ES',
+          'German': 'de-DE', 'Italian': 'it-IT', 'Russian': 'ru-RU', 'Turkish': 'tr-TR',
+          'Chinese (Simplified)': 'zh-CN', 'Japanese': 'ja-JP', 'Korean': 'ko-KR'
+        };
+        return map[langLabel] || 'ar-SA';
       };
-      return map[langLabel] || 'ar-SA';
-    };
 
-    utterance.lang = getSpeakLocale(targetLang);
-    utterance.onstart = () => setIsSpeaking(true);
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
+      utterance.lang = getSpeakLocale(targetLang);
+      utterance.onstart = () => setIsSpeaking(true);
+      utterance.onend = () => setIsSpeaking(false);
+      utterance.onerror = () => setIsSpeaking(false);
 
-    window.speechSynthesis.cancel(); // safety flush
-    window.speechSynthesis.speak(utterance);
+      utteranceRef.current = utterance; // prevent GC
+      window.speechSynthesis.speak(utterance);
+    } catch (e) {
+      console.error("Speech synthesis failed:", e);
+      setIsSpeaking(false);
+    }
   };
 
   // ==================== BILLING SIMULATOR ====================
@@ -1089,25 +1492,31 @@ export default function App() {
                   placeholder={lang === 'ar' ? 'اكتب نصك هنا أو اضغط ميكروفون وتحدث لتتم الترجمة الفورية...' : 'Enter translation queries or press the microphone to capture speech...'}
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
+                  maxLength={100000}
                 />
 
                 {/* Mic voice feedback loop */}
                 <div className="pt-3 border-t border-gray-850 flex items-center justify-between">
                   <span className="text-[11px] text-gray-500 font-mono tracking-wide">
-                    {inputText.length} / 5000 {lang === 'ar' ? 'حرف' : 'chars'}
+                    {inputText.length.toLocaleString()} / 100,000 {lang === 'ar' ? 'حرف' : 'chars'}
                   </span>
 
                   {/* Speech mic button */}
                   <button
-                    onClick={startSpeechRecognition}
-                    className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold transition-all duration-300 shadow-md ${
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      startSpeechRecognition();
+                    }}
+                    className={`flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold transition-all duration-300 shadow-md select-none ${
                       isRecording 
                         ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse shadow-rose-900/20' 
                         : 'bg-gradient-to-r from-[#4f7fff] to-[#7c3aed] text-white hover:opacity-90 shadow-[#4f7fff]/10'
                     }`}
                   >
                     {isRecording ? <MicOff className="w-3.5 h-3.5 animate-spin" /> : <Mic className="w-3.5 h-3.5" />}
-                    <span>{isRecording ? (lang === 'ar' ? 'جاري الاستماع...' : 'Listening...') : (lang === 'ar' ? 'تكلم الآن بالصوت' : 'Voice Dictate')}</span>
+                    <span>{isRecording ? (lang === 'ar' ? 'جاري التسجيل...' : 'Recording...') : (lang === 'ar' ? 'تكلم الآن بالصوت' : 'Voice Dictate')}</span>
                     
                     {isRecording && (
                       <div className="flex gap-0.5 items-end h-3 px-1">
