@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <defs>
+    <linearGradient id="purple-blue-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111520" />
+      <stop offset="100%" stop-color="#0a0c14" />
+    </linearGradient>
+    <linearGradient id="accent-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4f7fff" />
+      <stop offset="100%" stop-color="#7c3aed" />
+    </linearGradient>
+  </defs>
+  <!-- Background -->
+  <rect width="192" height="192" rx="42" fill="url(#purple-blue-grad)" />
+  <rect width="180" height="180" x="6" y="6" rx="36" fill="none" stroke="url(#accent-grad)" stroke-width="2.5" opacity="0.4" />
+  
+  <!-- Outer Glow Circle -->
+  <circle cx="96" cy="96" r="64" fill="none" stroke="url(#accent-grad)" stroke-width="2" opacity="0.6" stroke-dasharray="3 3" />
+  <circle cx="96" cy="96" r="54" fill="none" stroke="#4f7fff" stroke-width="3" />
+
+  <!-- Voice Ring Graphic inside Globe -->
+  <path d="M72 96h12M90 96h12M108 96h12" stroke="#e8eaf6" stroke-width="4" stroke-linecap="round" fill="none" />
+  <path d="M84 80v32M96 68v56M108 80v32" stroke="#7c3aed" stroke-width="4.5" stroke-linecap="round" fill="none" />
+  
+  <!-- Interactive Globe symbol -->
+  <path d="M96 42a54 54 0 0 1 0 108M96 42a54 54 0 0 0 0 108" fill="none" stroke="#4f7fff" stroke-width="1.5" stroke-dasharray="2 1" />
+  
+  <!-- Center mic / voice wave bubble -->
+  <circle cx="96" cy="96" r="8" fill="#4f7fff" />
+</svg>

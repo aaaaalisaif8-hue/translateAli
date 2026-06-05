@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { SubscriptionStatus, LANGUAGES, Language } from './types';
 import { motion, AnimatePresence } from 'motion/react';
+import { translateOffline } from './utils/offlineTranslator';
 
 // Web Audio API custom synthesizer for zero-asset offline-first high feedback sound effects
 const playSoundEffect = (type: 'success' | 'record_start' | 'record_stop') => {
@@ -288,6 +289,10 @@ export default function App() {
   // --- PWA Installation state ---
   const [installPrompt, setInstallPrompt] = useState<any>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(false);
+  const [showPwaInstallModal, setShowPwaInstallModal] = useState<boolean>(false);
+
+  // --- Online Status ---
+  const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
 
   // ==================== INITIALIZATION ====================
   useEffect(() => {
@@ -316,6 +321,14 @@ export default function App() {
     }
 
     // 4. Capture PWA Installation Offer
+    const checkStandalone = () => {
+      const isStandaloneMode = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
+      if (isStandaloneMode) {
+        setIsInstalled(true);
+      }
+    };
+    checkStandalone();
+
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       setInstallPrompt(e);
@@ -325,6 +338,18 @@ export default function App() {
       setIsInstalled(true);
       showNotification(lang === 'ar' ? '🎉 تم تثبيت التطبيق بنجاح كـ PWA!' : '🎉 App installed successfully as a PWA!');
     });
+
+    // 5. Connection Status Listeners
+    const handleStatusChange = () => {
+      setIsOnline(navigator.onLine);
+    };
+    window.addEventListener('online', handleStatusChange);
+    window.addEventListener('offline', handleStatusChange);
+
+    return () => {
+      window.removeEventListener('online', handleStatusChange);
+      window.removeEventListener('offline', handleStatusChange);
+    };
   }, []);
 
   // Fetch subscription metadata as soon as visitorId is confirmed
@@ -376,13 +401,18 @@ export default function App() {
 
   const triggerPWAInstall = async () => {
     if (installPrompt) {
-      installPrompt.prompt();
-      const { outcome } = await installPrompt.userChoice;
-      if (outcome === 'accepted') {
-        setInstallPrompt(null);
+      try {
+        await installPrompt.prompt();
+        const { outcome } = await installPrompt.userChoice;
+        if (outcome === 'accepted') {
+          setInstallPrompt(null);
+        }
+      } catch (err) {
+        console.warn("Direct install prompt failed, showing modal guides instead:", err);
+        setShowPwaInstallModal(true);
       }
     } else {
-      showNotification(lang === 'ar' ? 'التطبيق مثبت بالفعل أو أن متصفحك لا يدعم التحميل الفوري حالياً.' : 'App already installed or browser is not supported.', 'info');
+      setShowPwaInstallModal(true);
     }
   };
 
@@ -402,67 +432,145 @@ export default function App() {
     let success = false;
     let translatedResult = '';
 
-    // Step 1: Try server-side first
-    try {
-      const res = await fetch('/api/translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: inputText,
-          sourceLang,
-          targetLang,
-          customApiKey: userHasCustomKey ? customApiKey : '',
-          model: activeModel,
-          visitorId
-        })
-      });
+    // Quick offline check
+    const isDeviceOffline = !navigator.onLine || !isOnline;
 
-      if (res.ok) {
-        const data = await res.json();
-        translatedResult = data.translatedText;
+    if (isDeviceOffline) {
+      const match = history.find(
+        (h) => h.original.trim().toLowerCase() === inputText.trim().toLowerCase() && h.to === targetLang
+      );
+      if (match) {
+        translatedResult = match.translated;
         success = true;
+        showNotification(
+          lang === 'ar'
+            ? '⚡ ترجمة فورية دون اتصال: تم استرجاع الترجمة المحفوظة محلياً!'
+            : '⚡ Offline Instant Match: Restored locally matched translation!',
+          'success'
+        );
       } else {
-        const data = await res.json().catch(() => ({}));
-        if (data.error === 'no_api_key') {
-          setShowSettings(true);
-          showNotification(lang === 'ar' ? 'الرجاء إدخال رمز API كي تتم الترجمة.' : 'Please add your API key in settings.', 'error');
+        // Fallback to our custom offline dictionary and structural translator
+        const offlineResult = translateOffline(inputText, sourceLang, targetLang);
+        if (offlineResult.matchedCount > 0) {
+          translatedResult = offlineResult.translation;
+          success = true;
+          if (offlineResult.method === 'exact') {
+            showNotification(
+              lang === 'ar'
+                ? '⚡ قاموس الأوفلاين: الترجمة مطابقة بنسبة 100%'
+                : '⚡ Offline Dictionary: 100% matched translation success!',
+              'success'
+            );
+          } else {
+            showNotification(
+              lang === 'ar'
+                ? '⚡ ترجمة لفظية (دون اتصال): تم تركيب معاني الكلمات محلياً!'
+                : '⚡ Word-by-Word Offline: Synthesized meanings locally!',
+              'info'
+            );
+          }
+        } else {
+          showNotification(
+            lang === 'ar'
+              ? '⚠️ أنت غير متصل بالإنترنت! يرجى تشغيل الشبكة للترجمات العميقة بواسطة الذكاء الاصطناعي.'
+              : '⚠️ Offline! Connecting to the internet is recommended for deep AI translations.',
+            'error'
+          );
           setIsTranslating(false);
           return;
         }
-        throw new Error(data.message || data.error || "Server processing failed");
       }
-    } catch (serverErr: any) {
-      console.warn("Server translation failed or disconnected, trying direct client-side fallback...", serverErr);
-      
-      // Step 2: Try direct client-side call if customer key is present
-      if (userHasCustomKey && customApiKey.trim().length > 10) {
-        try {
-          const directResult = await callGeminiDirect(
-            inputText,
+    } else {
+      // Step 1: Try server-side first
+      try {
+        const res = await fetch('/api/translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: inputText,
             sourceLang,
             targetLang,
-            customApiKey,
-            activeModel
-          );
-          translatedResult = directResult;
+            customApiKey: userHasCustomKey ? customApiKey : '',
+            model: activeModel,
+            visitorId
+          })
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          translatedResult = data.translatedText;
           success = true;
-        } catch (directErr: any) {
-          console.error("Direct fallback translation failed:", directErr);
-          showNotification(
-            lang === 'ar'
-              ? `فشل الاتصال: ${directErr.message || 'يرجى مراجعة مفتاح الـ API'}`
-              : `Translation failed with direct backup: ${directErr.message || 'check API key'}`,
-            'error'
-          );
+        } else {
+          const data = await res.json().catch(() => ({}));
+          if (data.error === 'no_api_key') {
+            setShowSettings(true);
+            showNotification(lang === 'ar' ? 'الرجاء إدخال رمز API كي تتم الترجمة.' : 'Please add your API key in settings.', 'error');
+            setIsTranslating(false);
+            return;
+          }
+          throw new Error(data.message || data.error || "Server processing failed");
         }
-      } else {
-        // No custom key & server failed
-        showNotification(
-          lang === 'ar' 
-            ? `خلل في الاتصال بالخادم: ${serverErr.message || 'فشلت الاستجابة'}. يمكنك إدخال كود API خاص بك بالكامل لتخطي ذلك.` 
-            : `Translate server connection lost: ${serverErr.message || 'no response'}. You can paste your own API key to bypass.`, 
-          'error'
-        );
+      } catch (serverErr: any) {
+        console.warn("Server translation failed or disconnected, trying direct client-side fallback...", serverErr);
+        
+        // Step 2: Try direct client-side call if customer key is present
+        if (userHasCustomKey && customApiKey.trim().length > 10) {
+          try {
+            const directResult = await callGeminiDirect(
+              inputText,
+              sourceLang,
+              targetLang,
+              customApiKey,
+              activeModel
+            );
+            translatedResult = directResult;
+            success = true;
+          } catch (directErr: any) {
+            console.error("Direct fallback translation failed:", directErr);
+            showNotification(
+              lang === 'ar'
+                ? `فشل الاتصال: ${directErr.message || 'يرجى مراجعة مفتاح الـ API'}`
+                : `Translation failed with direct backup: ${directErr.message || 'check API key'}`,
+              'error'
+            );
+          }
+        } else {
+          // If no custom key and server failed, let's also try local history matching as index backup
+          const match = history.find(
+            (h) => h.original.trim().toLowerCase() === inputText.trim().toLowerCase() && h.to === targetLang
+          );
+          if (match) {
+            translatedResult = match.translated;
+            success = true;
+            showNotification(
+              lang === 'ar'
+                ? '⚡ فشل الاتصال: تم استيراد ترجمة محلية مطابقة من السجل!'
+                : '⚡ Network error: Imported matched translation from local memory bank!',
+              'success'
+            );
+          } else {
+            // No custom key, server failed, history failed -> Let's try Offline Dictionary!
+            const offlineResult = translateOffline(inputText, sourceLang, targetLang);
+            if (offlineResult.matchedCount > 0) {
+              translatedResult = offlineResult.translation;
+              success = true;
+              showNotification(
+                lang === 'ar'
+                  ? '⚡ تم الاستعانة بالترجمة التلقائية دون اتصال لتعذر الاتصال بالخادم!'
+                  : '⚡ Offline fallback triggered due to server connection issues!',
+                'info'
+              );
+            } else {
+              // No custom key & server failed
+              showNotification(
+                lang === 'ar' 
+                  ? `خلل في الاتصال بالخادم: ${serverErr.message || 'فشلت الاستجابة'}. يمكنك إدخال كود API خاص بك بالكامل لتخطي ذلك.` 
+                  : `Translate server connection lost: ${serverErr.message || 'no response'}. You can paste your own API key to bypass.`, 
+                'error'
+              );
+            }
+          }
+        }
       }
     }
 
@@ -732,34 +840,77 @@ export default function App() {
             const base64Data = (reader.result as string).split(',')[1];
             const mime = audioBlob.type || 'audio/webm';
 
-            const res = await fetch('/api/transcribe-audio', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                audioData: base64Data,
-                mimeType: mime,
-                sourceLang,
-                targetLang,
-                customApiKey: userHasCustomKey ? customApiKey : '',
-                visitorId
-              })
-            });
+            let success = false;
+            let transcription = '';
+            let translation = '';
 
-            if (!res.ok) {
-              const errData = await res.json();
-              throw new Error(errData.message || "Failed transcription API");
+            // Step 1: Try server-side first
+            try {
+              const res = await fetch('/api/transcribe-audio', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  audioData: base64Data,
+                  mimeType: mime,
+                  sourceLang,
+                  targetLang,
+                  customApiKey: userHasCustomKey ? customApiKey : '',
+                  visitorId
+                })
+              });
+
+              if (res.ok) {
+                const data = await res.json();
+                transcription = data.transcription || '';
+                translation = data.translation || '';
+                success = true;
+              } else {
+                throw new Error("Server failed");
+              }
+            } catch (serverErr: any) {
+              console.warn("Server transcribe-audio failed, attempting client-side direct fallback...", serverErr);
+              // Step 2: Try direct client-side fallback if custom key is available
+              if (userHasCustomKey && customApiKey.trim().length > 10) {
+                try {
+                  const directData = await callGeminiAudioDirect(
+                    base64Data,
+                    mime,
+                    targetLang,
+                    customApiKey,
+                    activeModel
+                  );
+                  transcription = directData.transcription || '';
+                  translation = directData.translation || '';
+                  success = true;
+                } catch (directErr: any) {
+                  console.error("Direct transcription fallback failed too:", directErr);
+                }
+              }
             }
 
-            const data = await res.json();
-            if (data.transcription) {
+            if (success && transcription) {
               setInputText(prev => {
                 const trimmedPrev = prev.trim();
-                return trimmedPrev ? `${trimmedPrev} ${data.transcription}` : data.transcription;
+                return trimmedPrev ? `${trimmedPrev} ${transcription}` : transcription;
               });
-              if (data.translation) {
+              if (translation) {
                 setOutputText(prev => {
                   const trimmedPrev = prev.trim();
-                  return trimmedPrev ? `${trimmedPrev} ${data.translation}` : data.translation;
+                  return trimmedPrev ? `${trimmedPrev} ${translation}` : translation;
+                });
+
+                // Save to local history
+                const newHistoryLog = {
+                  original: transcription,
+                  translated: translation,
+                  from: sourceLang === 'auto' ? (lang === 'ar' ? 'كشف تلقائي' : 'Auto-detect') : sourceLang,
+                  to: targetLang,
+                  time: new Date().toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: '2-digit', minute: '2-digit' })
+                };
+                setHistory(prevHist => {
+                  const updated = [newHistoryLog, ...prevHist.slice(0, 19)];
+                  localStorage.setItem('vtp_history', JSON.stringify(updated));
+                  return updated;
                 });
               }
               showNotification(
@@ -767,16 +918,22 @@ export default function App() {
                 'success'
               );
             } else {
-              throw new Error("Empty transcription");
+              showNotification(
+                lang === 'ar' 
+                  ? '❌ فشل معالجة التسجيل بالذكاء الاصطناعي. الرجاء التحقق من كود الـ API والاتصال بالإنترنت.' 
+                  : '❌ Voice processing failed. Please check your API key and connection.',
+                'error'
+              );
             }
+            setIsTranslating(false);
+            setIsRecording(false);
           };
         } catch (apiErr: any) {
-          console.error("Transcribing voice failed:", apiErr);
+          console.error("Reader or general voice transcription state failure:", apiErr);
           showNotification(
             lang === 'ar' ? '❌ فشل معالجة التسجيل بالذكاء الاصطناعي.' : '❌ Backup voice transcription failed.',
             'error'
           );
-        } finally {
           setIsTranslating(false);
           setIsRecording(false);
         }
@@ -808,13 +965,15 @@ export default function App() {
 
     initialSpeechTextRef.current = inputText;
 
-    // Since standard Web Speech is blocked/silent in cross-origin iframes on most iOS/macOS,
-    // let's default directly to MediaRecorder fallback on Safari/iOS devices to guarantee 100% operational success
+    const isDeviceOffline = !navigator.onLine || !isOnline;
     const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
+    const isInsideIframe = window.self !== window.top;
     
-    if (isIOS || isSafari) {
-      console.log("iOS or Safari browser detected. Directing to highly robust MediaRecorder voice backend...");
+    // Only use server-side MediaRecorder fallback if we are ONLINE and inside an iframe on Safari/iOS.
+    // In standalone mode (e.g. Netlify) or when OFFLINE, browser native SpeechRecognition runs locally and works free of internet/server APIs.
+    if (!isDeviceOffline && (isIOS || isSafari) && isInsideIframe) {
+      console.log("iOS/Safari INSIDE iframe detected while online. Redirecting to MediaRecorder audio backend...");
       startMediaRecording();
       return;
     }
@@ -966,8 +1125,22 @@ export default function App() {
   // ==================== TEXT TO SPEECH (OUTPUT) ====================
   const speakText = () => {
     if (!outputText) return;
+    
+    // Safety check for browser SpeechSynthesis support
+    if (!window.speechSynthesis) {
+      showNotification(
+        lang === 'ar' 
+          ? '⚠️ ميزة نطق الكلمات غير مدعومة في متصفحك الحالي.' 
+          : '⚠️ Text-to-Speech is not supported in your browser.', 
+        'error'
+      );
+      return;
+    }
+
     if (isSpeaking) {
-      window.speechSynthesis.cancel();
+      try {
+        window.speechSynthesis.cancel();
+      } catch (e) {}
       setIsSpeaking(false);
       return;
     }
@@ -1219,9 +1392,18 @@ export default function App() {
             <span className="text-lg font-bold tracking-tight bg-gradient-to-r from-white via-gray-200 to-gray-400 bg-clip-text text-transparent">
               VoiceTranslate <em className="text-[#4f7fff] font-medium not-italic">Pro</em>
             </span>
-            <div className="flex items-center gap-1.5 mt-0.5">
+            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
               <span className="text-[10px] text-gray-500 font-mono tracking-wider uppercase">PWA Active</span>
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              
+              {/* Online/Offline Status indicator */}
+              <div className="flex items-center gap-1">
+                <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500 font-semibold'}`} />
+                <span className={`text-[10px] font-mono ${isOnline ? 'text-emerald-400 bg-emerald-500/10' : 'text-amber-400 bg-amber-500/10'} px-1.5 py-0.2 rounded`}>
+                  {isOnline ? (lang === 'ar' ? 'متصل' : 'Online') : (lang === 'ar' ? 'دون اتصال' : 'Offline')}
+                </span>
+              </div>
+
               <span className="text-[10px] text-emerald-400 font-semibold bg-emerald-500/10 px-1.5 py-0.2 rounded">
                 👥 {totalUsersCount} {lang === 'ar' ? 'مستخدم' : 'Users'}
               </span>
@@ -1251,12 +1433,14 @@ export default function App() {
           </button>
 
           {/* PWA Install Button */}
-          {installPrompt && (
+          {!isInstalled && (
             <button
+              id="header-pwa-install-btn"
               onClick={triggerPWAInstall}
-              className="px-3 py-1.5 bg-[#4f7fff] text-white text-xs font-semibold rounded-lg hover:bg-[#3d6de0] transition shadow-md shadow-[#4f7fff]/10 animate-pulse"
+              className="px-3 py-1.5 bg-[#4f7fff] text-white text-xs font-semibold rounded-lg hover:bg-[#3d6de0] transition shadow-md shadow-[#4f7fff]/20 flex items-center gap-1 hover:scale-[1.03] active:scale-95 transition-transform animate-pulse"
             >
-              📥 {lang === 'ar' ? 'تثبيت التطبيق' : 'Install PWA'}
+              <DownloadCloud className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'تثبيت التطبيق PWA' : 'Install PWA App'}</span>
             </button>
           )}
 
@@ -2035,7 +2219,7 @@ export default function App() {
 
       {/* 📥 FLOATING PWA INSTALL NUDGE INDUCEMENT BANNER */}
       <AnimatePresence>
-        {installPrompt && !isInstalled && !hasDismissedPwaBanner && (
+        {!isInstalled && !hasDismissedPwaBanner && (
           <motion.div
             initial={{ opacity: 0, y: 100, scale: 0.9 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -2070,6 +2254,137 @@ export default function App() {
                 {lang === 'ar' ? 'لاحقاً' : 'Later'}
               </button>
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* 📥 PWA DETAILED PLATFORM-SPECIFIC GUIDANCE MODAL */}
+      <AnimatePresence>
+        {showPwaInstallModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 15 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 15 }}
+              transition={{ type: 'spring', damping: 25, stiffness: 350 }}
+              className="bg-[#0b0c16] border border-gray-850 max-w-lg w-full rounded-2xl p-6 md:p-8 flex flex-col gap-5 shadow-2xl relative overflow-y-auto max-h-[90vh] text-right"
+              dir={lang === 'ar' ? 'rtl' : 'ltr'}
+            >
+              <button
+                onClick={() => setShowPwaInstallModal(false)}
+                className="absolute top-4 right-4 text-gray-500 hover:text-white text-base font-bold transition p-2 cursor-pointer"
+                title={lang === 'ar' ? 'إغلاق' : 'Close'}
+              >
+                ✕
+              </button>
+
+              <div className="flex flex-col items-center text-center gap-2">
+                <div className="w-14 h-14 rounded-full bg-[#4f7fff]/15 border border-[#4f7fff]/30 flex items-center justify-center text-[#4f7fff] shadow-lg">
+                  <DownloadCloud className="w-7 h-7" />
+                </div>
+                <h3 className="text-lg font-black text-white mt-1">
+                  {lang === 'ar' ? 'تثبيت تطبيق VoiceTranslate Pro كـ PWA' : 'Install VoiceTranslate Pro PWA App'}
+                </h3>
+                <p className="text-xs text-stone-400 max-w-sm leading-relaxed">
+                  {lang === 'ar' ? (
+                    'يمكنك الآن تثبيت المترجم الفوري كـ تطبيق هاتف مستقل أو برنامج ديسكتوب خفيف وسريع، يعمل بكفاءة بملء الشاشة وبشكل كامل دون إنترنت!'
+                  ) : (
+                    'Install VoiceTranslate Pro to your domestic home screen or computer dashboard for seamless, distraction-free offline fullscreen translations!'
+                  )}
+                </p>
+              </div>
+
+              {/* Install guides list */}
+              <div className="space-y-4 my-2">
+                {/* Safari iOS Card */}
+                <div className="bg-[#111425] border border-gray-800 rounded-xl p-4 flex gap-3.5 items-start">
+                  <span className="text-2xl pt-0.5 filter drop-shadow">🍏</span>
+                  <div className="flex-1 text-right">
+                    <h4 className="text-xs font-bold text-white mb-1 flex items-center gap-1.5">
+                      {lang === 'ar' ? 'أجهزة أبل (iOS Safari / iPhone / iPad)' : 'Apple iOS (Safari / iPhone / iPad)'}
+                    </h4>
+                    <p className="text-[11px] text-stone-300 leading-relaxed font-normal">
+                      {lang === 'ar' ? (
+                        <>
+                          1. اضغط على زر <strong>المشاركة 📤 (Share)</strong> في شريط أدوات متصفّح سفاري.<br />
+                          2. مرر للأسفل بالخيارات ثم اضغط <strong>"إضافة إلى الشاشة الرئيسية" ➕ (Add to Home Screen)</strong>.<br />
+                          3. اضغط على زر <strong>"إضافة" (Add)</strong> بالأعلى لتثبيته في هاتفك كـبرنامج فوري.
+                        </>
+                      ) : (
+                        <>
+                          1. Tap the <strong>Share button 📤 (Share)</strong> in Safari’s taskbar.<br />
+                          2. Scroll down the panel list and tap <strong>"Add to Home Screen" ➕</strong>.<br />
+                          3. Tap <strong>"Add"</strong> in the top right corner to instantly confirm offline-ready placement.
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Android Card */}
+                <div className="bg-[#111425] border border-gray-800 rounded-xl p-4 flex gap-3.5 items-start">
+                  <span className="text-2xl pt-0.5 filter drop-shadow">🤖</span>
+                  <div className="flex-1 text-right">
+                    <h4 className="text-xs font-bold text-white mb-1 flex items-center gap-1.5">
+                      {lang === 'ar' ? 'أجهزة أندرويد (Chrome / Samsung / Edge)' : 'Android Devices (Chrome / Samsung / Edge)'}
+                    </h4>
+                    <p className="text-[11px] text-stone-300 leading-relaxed font-normal">
+                      {lang === 'ar' ? (
+                        <>
+                          1. انقر على أيقونة <strong>الخيارات الثنائية (︙ أو ☰)</strong> في زاوية متصفح كروم.<br />
+                          2. اضغط على خيار <strong>"تثبيت التطبيق" (Install App)</strong> أو <strong>"إضافة للشاشة الرئيسية"</strong>.<br />
+                          3. وافق على خيار التنزيل ليثبت البرنامج كأيقونة أصلية في هاتفك فوراً!
+                        </>
+                      ) : (
+                        <>
+                          1. Press the <strong>Menu icon (︙ or ☰)</strong> in your browser’s navigation bar.<br />
+                          2. Select <strong>"Install App" (Install PWA)</strong> or <strong>"Add to Home screen"</strong>.<br />
+                          3. Confirm the option, and the app is ready inside your launcher dashboard instantly!
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Computers / Desktops Card */}
+                <div className="bg-[#111425] border border-gray-800 rounded-xl p-4 flex gap-3.5 items-start">
+                  <span className="text-2xl pt-0.5 filter drop-shadow">💻</span>
+                  <div className="flex-1 text-right">
+                    <h4 className="text-xs font-bold text-white mb-1 flex items-center gap-1.5">
+                      {lang === 'ar' ? 'أجهزة الكمبيوتر واللابتوب (Windows / Mac / Linux)' : 'Computers & Desktops (Windows / Mac / Linux)'}
+                    </h4>
+                    <p className="text-[11px] text-stone-300 leading-relaxed font-normal">
+                      {lang === 'ar' ? (
+                        <>
+                          1. ابحث عن أيقونة <strong>التنزيل 📥 (التثبيت)</strong> في شريط العنوان بالأعلى بالجهة اليمنى.<br />
+                          2. أو اضغط على القائمة (︙) بالأعلى ثم اختر <strong>"تثبيت التطبيق..." (Install VoiceTranslate Pro)</strong>.
+                        </>
+                      ) : (
+                        <>
+                          1. Spot the <strong>Install icon 📥</strong> inside the browser’s address bar (URL bar, right-hand side).<br />
+                          2. Click it, or open browser options (︙) and press <strong>"Install VoiceTranslate Pro"</strong>.
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Close / Action action button footer */}
+              <div className="flex justify-end gap-2 text-xs pt-2 border-t border-gray-800">
+                <button
+                  onClick={() => setShowPwaInstallModal(false)}
+                  className="px-5 py-2.5 bg-[#4f7fff] hover:bg-[#3d6de0] text-white font-bold rounded-xl transition cursor-pointer active:scale-95 text-center min-w-[100px]"
+                >
+                  {lang === 'ar' ? 'حسناً، فهمت' : 'Okay, I Got It'}
+                </button>
+              </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
